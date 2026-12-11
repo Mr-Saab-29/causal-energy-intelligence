@@ -33,7 +33,12 @@ def load_treatment_observations(engine: Engine) -> pd.DataFrame:
         )
     with engine.connect() as connection:
         return pd.read_sql_query(
-            text(f"select * from {VIEW_NAME} order by dashboard_accessed_at_utc"),
+            text(
+                f"select analysis.*, decisions.selection_source "
+                f"from public.{VIEW_NAME} as analysis "
+                f"join public.{TABLE_NAME} as decisions using (decision_id) "
+                "order by analysis.dashboard_accessed_at_utc"
+            ),
             connection,
         )
 
