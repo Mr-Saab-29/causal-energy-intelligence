@@ -305,6 +305,7 @@ def main(argv: list[str] | None = None) -> None:
             "operational_audit_readiness": summarize_operational_audit_readiness(
                 operational_audit_readiness
             ),
+            "causal_ingestion_health": read_json(ROOT / "reports/metrics/causal_ingestion_health.json"),
             "neighbor_emissions_readiness": neighbor_emissions_readiness,
             "recommendation_outcome_audit": summarize_outcome_audit_metrics(
                 outcome_audit_metrics

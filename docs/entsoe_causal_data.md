@@ -111,8 +111,38 @@ python -m src.data.entsoe_causal_ingest \
   --historical-backfill
 ```
 
-Historical backfills should be run in bounded windows. The command is intentionally not part of the
-daily GitHub workflow until the token is active and a live extraction has been validated.
+Use bounded windows for historical backfills older than seven settled days.
+
+## Daily recovery
+
+The daily workflow runs `python -m src.data.causal_recovery`. Its first run creates
+`public.ingestion_health` with row-level security enabled. The database role needs permission
+to create this table and temporary staging tables. The health table stores one row per dataset,
+including the first failure time, missing hours, next retry and last success.
+
+The runner checks seven days of neighbor generation and grid observations ending 24 hours
+before the current UTC hour. It also checks the previous seven complete UTC days of controls
+and the next six hours of point-in-time forecasts. It checks populated fields across all six
+neighbors. A missing forecast can only be recovered as an operational snapshot before the
+delivery hour. Later repairs use `historical_final` and cannot overwrite the first snapshot.
+
+Required ENTSO-E requests retry transient errors after 30 seconds, two minutes and five
+minutes. Grid history has 15 minutes, other tasks have ten minutes each, and the full
+causal run has 30 minutes. The
+hourly **Causal recovery** workflow checks for work due two and six hours after the first
+failure. At 24 hours it retries and alerts if the failure persists, then retries every six
+hours. GitHub may start scheduled runs late. Credential and schema errors alert immediately.
+The core dashboard workflow continues independently.
+
+To inspect recovery, open `causal_ingestion_health.json` in the workflow diagnostics or run
+`python -m src.data.causal_recovery --check` with `DATABASE_URL` set. With the database URL
+and `ENTSOE_API_TOKEN` set, `--recover` retries only due datasets. The dashboard reflects the
+health report from its latest build.
+
+Estimation waits for all inputs. A blocked estimator can indicate insufficient observed
+treatment data even when ingestion succeeded. Only runs where both estimators pass their
+readiness checks upload `causal-identified-estimator`. Previous artifacts remain available
+under the repository's GitHub Actions retention policy.
 
 ## Quality Gate
 
@@ -255,7 +285,7 @@ decision hour.
 
 The command writes `reports/metrics/causal_pre_treatment_readiness.json` and refuses to publish a
 window below the configured 95 percent core coverage or with any timestamp-ordering violation.
-The daily workflow runs `make ingest-pre-treatment` for a bounded recent refresh.
+The daily workflow refreshes the previous 31 days of controls.
 
 ## Interconnected Emissions Boundary
 

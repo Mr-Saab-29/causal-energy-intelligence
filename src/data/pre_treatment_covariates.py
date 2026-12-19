@@ -307,7 +307,7 @@ def fetch_hydro_storage(
     if not api_token:
         raise ValueError("ENTSOE_API_TOKEN is required")
     storage = contract["storage"]
-    entsoe = client or EntsoePandasClient(api_key=api_token)
+    entsoe = client or EntsoePandasClient(api_key=api_token, timeout=30)
     series: list[pd.Series] = []
     cursor = start - pd.Timedelta(days=21)
     query_end = end + pd.Timedelta(days=1)

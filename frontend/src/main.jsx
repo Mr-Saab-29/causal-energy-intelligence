@@ -558,6 +558,8 @@ function TrustFreshnessBanner({ payload, trustSummary }) {
   const reference = payload.current_reference ?? {};
   const neighborReadiness = payload.summary?.neighbor_emissions_readiness ?? {};
   const neighborWarning = buildNeighborCoverageMessage(neighborReadiness);
+  const causal = payload.summary?.causal_ingestion_health ?? {};
+  const pending = Object.entries(causal).filter(([, row]) => row.failed_since);
   return (
     <section className={`trust-banner ${trustSummary.level}`}>
       <div className="trust-status">
@@ -584,6 +586,14 @@ function TrustFreshnessBanner({ payload, trustSummary }) {
       </div>
       {trustSummary.message && <p>{trustSummary.message}</p>}
       {neighborWarning && <p>{neighborWarning.detail}</p>}
+      {causal.causal_estimators && (
+        <p>
+          {pending.length > 0 && `Causal data pending for ${pending.map(([key]) => key.replaceAll("_", " ")).join(", ")}. `}
+          {causal.causal_estimators.last_validated_at
+            ? `Last validated causal estimates: ${formatDateTime(causal.causal_estimators.last_validated_at)} UTC.`
+            : "No validated causal estimates recorded yet."}
+        </p>
+      )}
     </section>
   );
 }

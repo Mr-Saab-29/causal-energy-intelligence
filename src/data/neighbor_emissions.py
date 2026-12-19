@@ -70,7 +70,7 @@ def fetch_neighbor_generation(
     """Fetch and normalize actual generation for every required neighboring zone."""
     if not api_token:
         raise ValueError("ENTSOE_API_TOKEN is required")
-    entsoe = client or EntsoePandasClient(api_key=api_token)
+    entsoe = client or EntsoePandasClient(api_key=api_token, timeout=30)
     sources = area_sources or {area: "entsoe" for area in areas}
     frames: list[pd.DataFrame] = []
     for area in areas:

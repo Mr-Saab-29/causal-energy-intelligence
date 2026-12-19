@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from time import sleep
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from entsoe import EntsoePandasClient
 from entsoe.exceptions import NoMatchingDataError
-from requests import HTTPError
+from requests import HTTPError, Timeout
 
 from src.data.contracts import (
     BalancingObservation,
@@ -33,7 +35,8 @@ ACTIVATED_RESERVE_TYPES = {
     "A97": "mfrr",
     "A98": "replacement_reserve",
 }
-OPTIONAL_HTTP_STATUSES = (400, 404, 429, 500, 502, 503, 504, 599)
+TRANSIENT_HTTP_STATUSES = (429, 500, 502, 503, 504, 527, 599)
+OPTIONAL_HTTP_STATUSES = (400, 404, *TRANSIENT_HTTP_STATUSES)
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ def fetch_entsoe_causal_data(
         raise ValueError("snapshot_at must be timezone-aware")
     snapshot = snapshot_timestamp.tz_convert("UTC").floor("h").to_pydatetime()
     vintage = VINTAGE_HISTORICAL if historical_backfill else VINTAGE_OPERATIONAL
-    entsoe = client or EntsoePandasClient(api_key=api_token)
+    entsoe = client or EntsoePandasClient(api_key=api_token, timeout=30)
     warnings: list[str] = []
     operational_http_statuses = (
         OPTIONAL_HTTP_STATUSES if not historical_backfill else ()
@@ -95,6 +98,9 @@ def fetch_entsoe_causal_data(
                 ),
             )
             for metric, query in queries:
+                if metric == "physical_flow" and start >= pd.Timestamp(snapshot):
+                    # Future delivery hours have no measured flows.
+                    continue
                 values = _optional_query(
                     query,
                     dataset=f"{metric}:{source_area}->{target_area}",
@@ -170,7 +176,7 @@ def fetch_entsoe_causal_data(
     balancing: list[BalancingObservation] = []
     realized_end = min(end, pd.Timestamp(snapshot))
     if start >= realized_end:
-        return EntsoeCausalData(cross_border, forecasts, outages, balancing)
+        return EntsoeCausalData(cross_border, forecasts, outages, balancing, tuple(warnings))
     balancing_queries = (
         ("imbalance_price", "EUR/MWh", entsoe.query_imbalance_prices),
         ("imbalance_volume", "MWh", entsoe.query_imbalance_volumes),
@@ -464,25 +470,33 @@ def _optional_query(
     warnings: list[str] | None = None,
     **kwargs: Any,
 ) -> Any:
-    try:
-        return query(**kwargs)
-    except NoMatchingDataError:
-        return None
-    except HTTPError as error:
-        status = error.response.status_code if error.response is not None else None
-        label = dataset or getattr(query, "__name__", "unknown_dataset")
-        tolerated = status in tolerated_http_statuses or (
-            tolerate_bad_request and status == 400
-        )
+    label = dataset or getattr(query, "__name__", "unknown_dataset")
+    # Avoid multiplying delays across dozens of optional snapshot queries.
+    delays = (30, 120, 300) if os.getenv("CAUSAL_LONG_RETRIES") == "true" else (5, 10)
+    for attempt in range(len(delays) + 1):
+        try:
+            return query(**kwargs)
+        except NoMatchingDataError:
+            return None
+        except Timeout:
+            reason = "request timed out"
+            tolerated = 599 in tolerated_http_statuses
+            transient = True
+        except HTTPError as error:
+            status = error.response.status_code if error.response is not None else None
+            reason = f"HTTP {status or 'unknown'}"
+            tolerated = status in tolerated_http_statuses or (
+                tolerate_bad_request and status == 400
+            )
+            transient = status in TRANSIENT_HTTP_STATUSES
+
         if tolerated:
             if warnings is not None:
-                warnings.append(
-                    f"{label} unavailable from ENTSO-E (HTTP {status})"
-                )
+                warnings.append(f"{label} unavailable from ENTSO-E ({reason})")
             return None
-        raise RuntimeError(
-            f"ENTSO-E query {label} failed with HTTP {status or 'unknown'}"
-        ) from None
+        if not transient or attempt == len(delays):
+            raise RuntimeError(f"ENTSO-E query {label} failed with {reason}") from None
+        sleep(delays[attempt])
 
 
 def _numeric_frame(values: pd.Series | pd.DataFrame | None) -> pd.DataFrame:

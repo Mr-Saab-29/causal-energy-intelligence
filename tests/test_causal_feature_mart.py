@@ -242,3 +242,20 @@ def test_low_hourly_factor_coverage_warns_without_masking_emissions() -> None:
     assert "neighbor_factor_fallback_high_hour_share:0.0333" in report["quality"][
         "warnings"
     ]
+
+
+def test_repaired_hours_do_not_become_point_in_time_forecasts():
+    france, cross, weather, emissions, controls = make_sources()
+    france.loc[10:20, "vintage_quality"] = "operational_snapshot"
+    france["snapshot_at_utc"] = france["timestamp_utc"] - pd.Timedelta(hours=1)
+    france.loc[12, "snapshot_at_utc"] = france.loc[12, "timestamp_utc"] + pd.Timedelta(hours=1)
+    cross["operational_schedules"] = True
+    cross.loc[13, "operational_schedules"] = False
+    mart = build_feature_mart(france, cross, weather, emissions, controls)
+    eligible = mart["metadata_point_in_time_eligible"]
+    assert eligible[10]
+    assert not eligible[12]
+    assert not eligible[13]
+    assert not eligible[21]
+    report = build_readiness_report(mart, load_feature_contract())
+    assert report["window"]["historical_hourly_coverage"] == 1

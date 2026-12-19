@@ -1,0 +1,44 @@
+name: Causal recovery
+
+on:
+  schedule:
+    - cron: "43 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    concurrency: causal-ingestion
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+      MLFLOW_TRACKING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Check for overdue datasets
+        id: check
+        run: |
+          python -m pip install sqlalchemy 'psycopg[binary]' psycopg2-binary
+          python -m src.data.causal_recovery --check
+      - if: steps.check.outputs.due == 'true'
+        run: python -m pip install -r requirements.txt
+      - if: steps.check.outputs.due == 'true'
+        id: recovery
+        uses: ./.github/actions/causal-refresh
+        env:
+          ENTSOE_API_TOKEN: ${{ secrets.ENTSOE_API_TOKEN }}
+        with:
+          mode: --recover
+      - if: steps.recovery.outputs.failures != ''
+        env:
+          FAILURES: ${{ steps.recovery.outputs.failures }}
+        run: |
+          echo "::error::Causal datasets need attention: $FAILURES"
+          exit 1

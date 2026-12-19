@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
-from requests import HTTPError, Request, Response
+from requests import HTTPError, Request, Response, Timeout
 
 from src.data.entsoe_causal_ingest import (
     REQUIRED_CAUSAL_GRID_TABLES,
@@ -11,6 +11,7 @@ from src.data.entsoe_causal_ingest import (
     validate_causal_grid_schema,
 )
 from src.data.sources.entsoe_causal import (
+    OPTIONAL_HTTP_STATUSES,
     VINTAGE_HISTORICAL,
     VINTAGE_OPERATIONAL,
     _infer_granularity,
@@ -236,9 +237,10 @@ def test_optional_legacy_query_records_warning_without_exposing_token() -> None:
     assert "do-not-print" not in warnings[0]
 
 
-def test_optional_capacity_timeout_records_warning() -> None:
+@pytest.mark.parametrize("status", [527, 599])
+def test_optional_capacity_timeout_records_warning(status) -> None:
     response = Response()
-    response.status_code = 599
+    response.status_code = status
     response.request = Request("GET", "https://example.test/api").prepare()
 
     def rejected_query() -> None:
@@ -248,13 +250,13 @@ def test_optional_capacity_timeout_records_warning() -> None:
     result = _optional_query(
         rejected_query,
         dataset="day_ahead_capacity:FR->DE_LU",
-        tolerated_http_statuses=(599,),
+        tolerated_http_statuses=OPTIONAL_HTTP_STATUSES,
         warnings=warnings,
     )
 
     assert result is None
     assert warnings == [
-        "day_ahead_capacity:FR->DE_LU unavailable from ENTSO-E (HTTP 599)"
+        f"day_ahead_capacity:FR->DE_LU unavailable from ENTSO-E (HTTP {status})"
     ]
 
 
@@ -313,3 +315,44 @@ def test_schema_preflight_accepts_complete_migration(
     )
 
     validate_causal_grid_schema(object())
+
+
+def test_required_query_recovers_from_gateway_errors(monkeypatch) -> None:
+    delays = []
+    monkeypatch.setattr("src.data.sources.entsoe_causal.sleep", delays.append)
+    statuses = iter([599, 527, 200])
+
+    def query():
+        response = Response()
+        response.status_code = next(statuses)
+        if response.status_code != 200:
+            raise HTTPError(response=response)
+        return "generation"
+
+    assert _optional_query(query) == "generation"
+    assert delays == [5, 10]
+
+
+def test_required_timeout_still_fails_after_retries(monkeypatch) -> None:
+    delays = []
+    monkeypatch.setattr("src.data.sources.entsoe_causal.sleep", delays.append)
+
+    def query():
+        raise Timeout("sensitive URL")
+
+    with pytest.raises(RuntimeError, match="^ENTSO-E query hydro failed with request timed out$"):
+        _optional_query(query, dataset="hydro")
+    assert delays == [5, 10]
+
+
+def test_daily_retry_schedule_is_bounded(monkeypatch):
+    monkeypatch.setenv("CAUSAL_LONG_RETRIES", "true")
+    delays = []
+    monkeypatch.setattr("src.data.sources.entsoe_causal.sleep", delays.append)
+
+    def query():
+        raise Timeout()
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        _optional_query(query)
+    assert delays == [30, 120, 300]

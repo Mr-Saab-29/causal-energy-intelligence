@@ -188,6 +188,8 @@ def load_feature_sources(
           and actual.total_production_mwh is not null
         order by
             causal.timestamp_utc,
+            (causal.load_forecast_mw is not null and causal.solar_forecast_mw is not null
+                and causal.wind_onshore_forecast_mw is not null) desc,
             (causal.vintage_quality = 'operational_snapshot') desc
         """
     )
@@ -200,6 +202,7 @@ def load_feature_sources(
             order by
                 timestamp_utc,
                 neighbor_bidding_zone,
+                (scheduled_import_mw is not null or scheduled_export_mw is not null) desc,
                 (vintage_quality = 'operational_snapshot') desc
         )
         select
@@ -218,6 +221,8 @@ def load_feature_sources(
             count(*) filter (
                 where scheduled_import_mw is not null or scheduled_export_mw is not null
             ) as scheduled_neighbor_count,
+            bool_and(vintage_quality = 'operational_snapshot' and compacted_at_utc <= timestamp_utc)
+                as operational_schedules,
             count(*) as neighbor_count
         from preferred
         group by timestamp_utc
@@ -243,7 +248,7 @@ def load_feature_sources(
     )
     neighbor_emissions_sql = text(
         """
-        select
+        select distinct on (timestamp_utc, bidding_zone)
             timestamp_utc,
             bidding_zone,
             total_generation_mwh,
@@ -252,9 +257,9 @@ def load_feature_sources(
             direct_emissions_lower_kgco2e,
             direct_emissions_upper_kgco2e
         from causal_neighbor_hourly_emissions
-        where vintage_quality = 'historical_final'
-          and timestamp_utc >= :start
-        order by timestamp_utc, bidding_zone
+        where timestamp_utc >= :start
+          and vintage_quality in ('historical_final', 'operational_snapshot')
+        order by timestamp_utc, bidding_zone, (vintage_quality = 'historical_final') desc
         """
     )
     pre_treatment_sql = text(
@@ -339,9 +344,11 @@ def build_feature_mart(
             "metadata_contract_version": contract_version,
             "metadata_vintage_quality": frame["vintage_quality"],
             "metadata_snapshot_at_utc": snapshot_at,
-            "metadata_point_in_time_eligible": frame["vintage_quality"].eq(
-                "operational_snapshot"
-            ) & snapshot_at.notna(),
+            "metadata_point_in_time_eligible": (
+                frame["vintage_quality"].eq("operational_snapshot")
+                & snapshot_at.le(frame["timestamp_utc"])
+                & frame.get("operational_schedules", True)
+            ),
         }
     )
     timestamp = frame["timestamp_utc"]
@@ -515,9 +522,12 @@ def build_readiness_report(
     expected_hours = int((timestamp.max() - timestamp.min()).total_seconds() // 3600) + 1
     duplicate_timestamps = int(timestamp.duplicated().sum())
     hourly_coverage = len(mart) / expected_hours if expected_hours else 0.0
-    historical_timestamp = timestamp[
-        ~mart["metadata_point_in_time_eligible"].fillna(False).to_numpy()
-    ]
+    # Later repairs must not extend the baseline across the gap between
+    # the historical archive and the start of operational collection.
+    operational = mart["metadata_vintage_quality"].eq("operational_snapshot")
+    historical_timestamp = (
+        timestamp[timestamp < timestamp[operational].min()] if operational.any() else timestamp
+    )
     historical_expected_hours = (
         int(
             (historical_timestamp.max() - historical_timestamp.min()).total_seconds()
@@ -717,7 +727,7 @@ def prepare_neighbor_emissions(frame: pd.DataFrame | None) -> pd.DataFrame:
 
 def coerce_numeric_columns(frame: pd.DataFrame) -> pd.DataFrame:
     result = frame.copy()
-    excluded = {"timestamp_utc", "vintage_quality"}
+    excluded = {"timestamp_utc", "vintage_quality", "snapshot_at_utc"}
     for column in result.columns:
         if column not in excluded:
             result[column] = pd.to_numeric(result[column], errors="coerce")
@@ -778,6 +788,7 @@ def main(argv: list[str] | None = None) -> int:
                 "status": report["status"],
                 "feature_mart_ready": report["feature_mart_ready"],
                 "identified_estimator_ready": report["identified_estimator_ready"],
+                "core_issues": report["quality"]["core_issues"],
                 "rows": len(mart),
                 "output": args.output_path,
                 "readiness": args.readiness_path,
