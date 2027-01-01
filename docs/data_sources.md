@@ -1,5 +1,7 @@
 # Data Sources
 
+See [Historical validation data sources and preprocessing](historical_validation_sources.md) for the residual load and probabilistic experiments. The Supabase snapshot was a read-only audit comparison. The forecast evaluations used external ODRE records, including the corrected v3 rebuild.
+
 ## Electricity Production and Consumption
 
 - Provider: ODRE / Opendatasoft éCO2mix.
@@ -7,9 +9,8 @@
 - Historical regional dataset: `eco2mix-regional-cons-def`.
 - Real-time national dataset: `eco2mix-national-tr`.
 - Real-time regional dataset: `eco2mix-regional-tr`.
-- Native unit: MW at 15-minute resolution.
-- Canonical unit: hourly MWh.
-- Aggregation: `MWh = MW * 0.25` for each 15-minute interval, summed by hour.
+- Historical consolidated and definitive readings represent 30 minutes at the reported MW level. Real-time readings represent 15 minutes.
+- To obtain hourly MWh, sum two half-hour readings multiplied by 0.5 hours or four quarter-hour readings multiplied by 0.25 hours. Require a complete hour for each field. See the [ODRE adapter](../src/data/sources/odre.py).
 
 ## Weather
 
